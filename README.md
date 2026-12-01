@@ -1,12 +1,16 @@
 <div align="center">
 
-<img src="docs/hero.png" width="820" alt="WC PeekGuard: 绿色泡泡 covered by a 🙈 panel with a Touch ID prompt">
-
 # WC PeekGuard
 
-**你走开的时候，它替你挡着。**
+**在公共场合，给微信加一层防偷瞄的遮罩。**
 
-手离开键盘 15 秒，绿色泡泡自己盖上一层 🙈。回来按一下指纹，原样还你。
+在开放工位、课堂或咖啡馆，微信闲置 15 秒，WC PeekGuard 就会自动遮住聊天窗口 🙈，省得你每次起身都记着锁屏。回来把手指往 Touch ID 上一贴，就能接着聊。
+
+开启「登录时启动」后，它会随你登录 Mac，安静地待在菜单栏。平时照常用微信，需要时也能随手暂停保护。
+
+**[下载最新版 ZIP](https://github.com/syz-123/wc-peekguard/releases/latest/download/WCPeekGuard.zip)** · [一行命令安装](#方式二用终端一行安装)
+
+macOS 14+ · Apple Silicon 与 Intel · 免费开源
 
 <img src="https://img.shields.io/badge/macOS-14%2B-1f2328?logo=apple&logoColor=white" alt="macOS 14+">
 <img src="https://img.shields.io/badge/Swift-5-f05138?logo=swift&logoColor=white" alt="Swift">
@@ -17,12 +21,11 @@
 
 [装它](#装它) · [它不是手机解锁](#它不是手机远程解锁) · [隐私账本](#隐私账本它到底要什么权限) · [它做不到什么](#它做不到什么)
 
+<img src="docs/hero.png" width="820" alt="微信窗口上的 WC PeekGuard 遮罩和 Touch ID 提示">
+
 </div>
 
-> **English** — A ~400-line macOS menu-bar helper for the green-bubble chat app. Leave your Mac for 15 seconds and your chat windows get covered; come back and Touch ID reveals them. It draws a panel over the windows instead of touching the app itself: no injection, no screen recording, no accessibility access, no network. Free, MIT, macOS 14+ (Apple Silicon & Intel).
->
-> **Install** — `curl -fsSL https://raw.githubusercontent.com/syz-123/wc-peekguard/main/install.sh | bash`
-> If that download fails (common behind a rule-based VPN), grab both `WCPeekGuard.zip` and `install.sh` from [Releases](https://github.com/syz-123/wc-peekguard/releases/latest) and run `bash ~/Downloads/install.sh --from ~/Downloads/WCPeekGuard.zip`. No terminal at all: unzip, drag to Applications, right-click → Open.
+> **English** — WC PeekGuard is a macOS menu bar app that covers WeChat after 15 seconds of inactivity. Use Touch ID to reveal it, or pause protection from the menu bar. The app runs without screen recording or accessibility access and does not connect to the network. [Download the ZIP](https://github.com/syz-123/wc-peekguard/releases/latest/download/WCPeekGuard.zip) for macOS 14+ (Apple Silicon and Intel).
 
 ---
 
@@ -79,42 +82,32 @@ WC PeekGuard 的触发条件就是"你不管了"。它不跟你抢操作，它�
 
 两种方式，挑一种。**都不需要懂编程。**
 
-### 方式一：一行命令（推荐，约 1 分钟）
+### 方式一：下载 ZIP（推荐）
 
-整个操作就三步：开一个窗口、粘一行字、按回车。
+1. [下载 WCPeekGuard.zip](https://github.com/syz-123/wc-peekguard/releases/latest/download/WCPeekGuard.zip)。在 [Release 页面](https://github.com/syz-123/wc-peekguard/releases/latest) 手动选文件时，找 `WCPeekGuard.zip`。
+2. 解压，把 `WC PeekGuard.app` 拖进 Finder 的「应用程序」，然后打开它。Safari 如果已经解压，直接使用下载文件夹里的 App。
+3. 如果 macOS 提示无法验证开发者，先关闭提示，再到「系统设置 → 隐私与安全性」找「仍要打开」，按提示确认。请确认文件来自本仓库的 Release。App 使用临时签名，尚未经过 Apple 公证。[Apple 打开 App 的说明](https://support.apple.com/zh-cn/102445)
+4. 看到菜单栏的 🙈，就可以打开微信使用了。
 
-1. 按 `⌘空格`，输入 `Terminal`，回车。跳出来的那个窗口叫「终端」，不用怕它。
-2. 复制下面这一整行（要完整，不能换行）：
+### 方式二：用终端一行安装
+
+通过 Spotlight（`⌘空格`）打开「终端」，粘贴整行后按回车。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/syz-123/wc-peekguard/main/install.sh | bash
 ```
 
-3. 回到终端，`⌘V` 粘进去，回车。几秒钟后看到 `Installed: ...`，菜单栏右上角出现 🙈，就成了。
-
-不需要 sudo、不需要密码、不需要装 Xcode，装完自动启动。
-
-它做的事就四件：**下载 → 解压 → 放进 `~/Applications` → 去掉 macOS 的隔离标记 → 打开。** 不放心可以先读 [install.sh](install.sh)，约 180 行，没有别的动作。
-
-### 方式二：下载安装包（不想碰终端就走这条）
-
-1. 到 [Releases](https://github.com/syz-123/wc-peekguard/releases/latest) 下载 `WCPeekGuard.zip`
-2. 双击解压，把 `WC PeekGuard.app` 拖进「应用程序」
-3. **右键点它 → 打开**（第一次必须右键，双击一定会被拦住）
-
-> **为什么会被拦**：这个 App 没有 Apple 的付费签名，macOS 对从网上下载的这类应用默认拒绝，会提示"无法验证开发者"。**这是正常的，不是病毒。** 右键打开一次之后，系统就记住了。
-
-右键之后仍然打不开：系统设置 → 隐私与安全性 → 往下滚 → 点「仍要打开」。
+脚本会下载并检查 ZIP，把 App 放进 `~/Applications`，移除下载文件的隔离标记，再尝试打开。看到 `Installed:` 后，如果菜单栏没有出现 🙈，请到这个目录手动打开 App。终端拉取 ZIP 失败时，可按方式一用浏览器安装。
 
 ### 装不上？
 
 | 你看到的 | 怎么办 |
 | --- | --- |
-| 终端卡住不动超过 1 分钟 | 连不上 GitHub，按 `Control + C` 停掉，改用方式二 |
-| `curl: (55)` / `curl: (56)` 下载失败 | 浏览器的代理常和终端不一致。用浏览器下载 zip，再走下面的"离线安装" |
+| 终端卡住不动超过 1 分钟 | 连不上 GitHub，按 `Control + C` 停掉，改用方式一 |
+| `curl: (55)` / `curl: (56)` 下载失败 | 终端下载 ZIP 时连接失败。按方式一用浏览器下载 ZIP |
 | 提示 `command not found` | 复制时漏了字符，重新整行复制 |
 | 双击提示"已损坏" | 下载不完整，删掉重新下载 |
-| 右键菜单里「打开」是灰的 | 公司电脑的安全策略，这台机器装不了 |
+| 系统设置里没有「仍要打开」 | 再尝试打开一次 App。受管理的 Mac 上可向管理员确认安装策略 |
 
 ### 离线安装（网络连不上 Release 时用这条）
 
@@ -134,9 +127,7 @@ bash ~/Downloads/install.sh --from ~/Downloads/WCPeekGuard.zip
 bash ~/Downloads/install.sh --from ~/Downloads/"WC PeekGuard.app"
 ```
 
-它做的事和一行命令完全相同：验签、装进 `~/Applications`、去掉隔离标记、自动启动。因为你没走浏览器双击，也就完全绕开了 Gatekeeper 的拦截提示。
-
-> 如果连 Releases 页面都打不开，那就只剩"浏览器下载 + 右键打开"这一条路了，见上面的方式二。
+这个命令用本地文件安装，适合浏览器能下载 ZIP、终端下载失败的情况。
 
 ### 完全没用过终端？
 
@@ -201,21 +192,25 @@ bash ~/Downloads/install.sh --from ~/Downloads/"WC PeekGuard.app"
 见上面[那一节](#它不是手机远程解锁)。一句话：那个需要你记得去按，这个在你忘记的时候生效。
 
 **能改成 10 秒 / 30 秒吗？**
-目前写死 15 秒。克隆下来改 [`Sources/WCPeekGuard.swift:18`](Sources/WCPeekGuard.swift#L18) 里的 `>= 15`，再跑 `./build.sh`。做配置界面会引入偏好存储，暂时不想为这个破坏"删掉即干净"的性质。
+目前固定为 15 秒。想从源码修改，可调整 [Swift 源码](Sources/WCPeekGuard.swift) 里的 `>= 15`，再运行 `./build.sh`。
 
 **会不会很占资源？**
 每 0.15 秒查一次窗口列表，不截屏、不轮询像素。实测常驻内存约 13 MB（`footprint` 读数）。
 
 **以后怎么升级？**
-把安装命令再跑一遍就行，会覆盖旧版本（先自动退出正在运行的那个）。不用先卸载。
+浏览器安装的用户先退出 App，再用新版本替换「应用程序」里的旧副本。通过一行命令安装的用户重新运行安装命令即可。
 
 **电脑上没装绿色泡泡会怎样？**
 菜单栏照样有 🙈，但它什么都不会做——它只对那一个应用生效。装上之后不用做任何设置。
 
 **重启之后还要手动打开吗？**
-要。它没有注册开机自启（故意的，避免在你不知情时常驻）。想让它开机就在，把它加到「系统设置 → 通用 → 登录项」。
+默认需要手动打开。想随登录启动，在菜单栏勾选 `Launch at login`。如果 macOS 要求批准，到「系统设置 → 通用 → 登录项与扩展」确认。
+
+**怎么临时暂停？**
+点菜单栏 🙈 → `Pause protection…`。微信已遮住时先认证，暂停后显示 🐵。选择 `Resume protection` 后重新计时 15 秒。重新打开 App 时保护默认开启。
 
 **怎么彻底关掉？**
+如果开启了登录自启，先在菜单里取消勾选 `Launch at login`。然后从菜单退出，将 App 拖进废纸篓。也可用终端移除一行命令安装的副本：
 
 ```bash
 killall WCPeekGuard
@@ -224,7 +219,6 @@ rm -rf ~/Applications/"WC PeekGuard.app"
 
 第一行如果提示 `No matching process`，说明它本来就没在运行，直接跑第二行就行，不是出错。
 
-它不写任何配置文件，删掉就是干净删掉。
 
 ## 从源码构建
 

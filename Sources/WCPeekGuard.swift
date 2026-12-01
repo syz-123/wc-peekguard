@@ -1,8 +1,10 @@
 import AppKit
 import SwiftUI
+import ServiceManagement
 import LocalAuthentication
 import LocalAuthenticationEmbeddedUI
 import CoreGraphics
+import os
 
 // Pure session rules: no message text or keystrokes are collected.
 struct Session {
@@ -39,7 +41,7 @@ struct PromptGate {
         guard !attempted else { return false }
         attempted = true; return true
     }
-    mutating func leaveForAnotherApp() { attempted = false }
+    mutating func reset() { attempted = false }
 }
 final class CoverPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -48,19 +50,21 @@ final class CoverPanel: NSPanel {
 struct TargetWindow {
     var id: Int
     var frame: NSRect
-    var onscreen: Bool
 }
-@MainActor final class Privacy: NSObject, ObservableObject, NSApplicationDelegate {
+@MainActor final class Privacy: NSObject, ObservableObject, NSApplicationDelegate, NSMenuDelegate {
     @Published var authenticating = false
     @Published var message = ""
     private var session = Session()
+    private var protectionPaused = false
     private var statusItem: NSStatusItem!
+    private weak var loginItem: NSMenuItem?
     private var panels: [Int: CoverPanel] = [:]
     private var timer: Timer?
     private var context: LAContext?
     @Published private(set) var embeddedContext: LAContext?
     @Published private(set) var authenticationPanelID: Int?
     private var embeddedReady = false
+    private let authLog = Logger(subsystem: "local.wc.peekguard", category: "authentication")
     private var generation = UUID()
     private var hiddenByUs = Set<pid_t>()
     private var seenPID: pid_t?
@@ -68,6 +72,7 @@ struct TargetWindow {
     private var promptGate = PromptGate()
     private var updating = false
     private var forcePresent = false
+    private var emptyWindowListSince: TimeInterval?
     private let bundle = "com.tencent.xinWeChat"
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     private var targets: [NSRunningApplication] { NSRunningApplication.runningApplications(withBundleIdentifier: bundle) }
@@ -89,7 +94,8 @@ struct TargetWindow {
                 if let app = app, app.activationPolicy == .regular,
                    app.bundleIdentifier != self.bundle,
                    app.bundleIdentifier != Bundle.main.bundleIdentifier {
-                    if !self.authenticating { self.promptGate.leaveForAnotherApp() }
+                    if self.embeddedContext != nil { self.cancelAuthentication() }
+                    if !self.authenticating { self.promptGate.reset() }
                     self.forcePresent = false
                 }
                 self.tick()
@@ -106,9 +112,9 @@ struct TargetWindow {
         RunLoop.main.add(timer!, forMode: .common)
         tick()
     }
-    func windows() -> [TargetWindow] {
-        guard let data = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
-              let screen = NSScreen.screens.first else { return [] }
+    func windows() -> [TargetWindow]? {
+        guard let data = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+              let screen = NSScreen.screens.first else { return nil }
         let apps = targets
         let pids = Set(apps.map { Int($0.processIdentifier) })
         return data.compactMap { item in
@@ -119,16 +125,16 @@ struct TargetWindow {
                 return path.hasPrefix(root + "/")
             }
             guard isTarget, (item[kCGWindowLayer as String] as? Int) == 0,
+                  (item[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let id = item[kCGWindowNumber as String] as? Int,
                   let bounds = item[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: bounds), rect.width >= 80, rect.height >= 60 else { return nil }
             return TargetWindow(id: id,
-                frame: NSRect(x: rect.minX, y: screen.frame.maxY - rect.maxY, width: rect.width, height: rect.height),
-                onscreen: item[kCGWindowIsOnscreen as String] as? Bool ?? false)
+                frame: NSRect(x: rect.minX, y: screen.frame.maxY - rect.maxY, width: rect.width, height: rect.height))
         }
     }
-    func makePanel(id: Int) -> CoverPanel {
-        let panel = CoverPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    func makePanel(for target: TargetWindow) -> CoverPanel {
+        let panel = CoverPanel(contentRect: target.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "WC PeekGuard"
         panel.isReleasedWhenClosed = false
         panel.isRestorable = false
@@ -137,7 +143,11 @@ struct TargetWindow {
         panel.becomesKeyOnlyIfNeeded = false
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.contentView = NSHostingView(rootView: CoverView(privacy: self, panelID: id).clipped())
+        let content = NSHostingView(rootView: CoverView(privacy: self, panelID: target.id).clipped())
+        // WindowServer bounds own the panel size, including on the first layout.
+        content.sizingOptions = []
+        panel.contentView = content
+        panel.setFrame(target.frame, display: false)
         return panel
     }
     func latestInput() -> TimeInterval {
@@ -156,56 +166,84 @@ struct TargetWindow {
         if targets.allSatisfy({ $0.isHidden }) { hidePanels() }
     }
     func presentPanels(prompt: Bool) {
-        let all = windows()
-        let visible = all.filter { $0.onscreen }
-        // A manually requested cover can use the last hidden window footprint.
-        let frames = visible.isEmpty && forcePresent ? all : visible
-        guard !frames.isEmpty else { return }
+        guard let frames = windows() else {
+            emptyWindowListSince = nil
+            return
+        }
+        if frames.isEmpty {
+            // WindowServer can report no visible windows during a transition.
+            let sampledAt = now
+            let firstEmpty = emptyWindowListSince ?? sampledAt
+            emptyWindowListSince = firstEmpty
+            guard sampledAt - firstEmpty >= 0.45 else { return }
+        } else {
+            emptyWindowListSince = nil
+        }
         let ids = Set(frames.map { $0.id })
+        if let id = authenticationPanelID, !ids.contains(id) {
+            cancelAuthentication()
+            // A replaced cover can take over the pending prompt.
+            promptGate.reset()
+        }
         for id in Array(panels.keys) where !ids.contains(id) {
             panels.removeValue(forKey: id)?.orderOut(nil)
         }
-        for entry in frames {
-            let panel = panels[entry.id] ?? makePanel(id: entry.id)
+        // WindowServer lists windows front to back. Order new covers back to front.
+        for entry in frames.reversed() {
+            let panel = panels[entry.id] ?? makePanel(for: entry)
             panels[entry.id] = panel
             if panel.frame != entry.frame { panel.setFrame(entry.frame, display: false) }
             // No NSApp.activate and no makeKeyAndOrderFront in the polling loop.
             if !panel.isVisible { panel.orderFrontRegardless() }
         }
-        let largest = frames.max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
-        if let id = largest?.id, let panel = panels[id], !authenticating, !panel.isKeyWindow {
-            // A non-activating panel can receive keys without changing the active app.
-            panel.makeKey()
+        if let front = frames.first, prompt, targetActive, !authenticating, promptGate.claim() {
+            unlock(panelID: front.id)
         }
-        if prompt && !authenticating && promptGate.claim() { unlock() }
     }
     func tick() {
-        guard !updating else { return }
+        guard !protectionPaused, !updating else { return }
         updating = true; defer { updating = false }
         let apps = targets
         guard !apps.isEmpty else {
-            seenPID = nil; forcePresent = false; hidePanels(); return
+            if seenPID != nil { cancelAuthentication() }
+            seenPID = nil; forcePresent = false; emptyWindowListSince = nil
+            hidePanels(); return
         }
         if seenPID != apps.first?.processIdentifier {
+            cancelAuthentication()
             seenPID = apps.first?.processIdentifier
-            session.covered = true; promptGate.leaveForAnotherApp()
+            session.covered = true; promptGate.reset()
+            updateMenu()
         }
         let active = targetActive
         let wasCovered = session.covered
         session.tick(now: now, wechatActive: active, latestInput: latestInput())
         guard session.covered else { return }
+        if !wasCovered {
+            // A new cover must prompt even when WeChat never lost focus.
+            promptGate.reset()
+            message = ""
+        }
         switch OverlayPolicy.action(targetActive: active, helperActive: forcePresent || NSApp.isActive, authenticating: authenticating) {
         case .present: presentPanels(prompt: true)
-        case .keepDuringAuthentication: break
-        case .hideInactiveTarget: hideInactiveTargets()
+        case .keepDuringAuthentication: emptyWindowListSince = nil
+        case .hideInactiveTarget:
+            emptyWindowListSince = nil
+            hideInactiveTargets()
         }
         if !wasCovered { updateMenu() }
     }
-    func cover(prompt: Bool) {
+    private func cancelAuthentication() {
         generation = UUID(); context?.invalidate(); context = nil
         embeddedContext = nil; authenticationPanelID = nil; embeddedReady = false
-        authenticating = false; message = ""
-        session.covered = true; promptGate.leaveForAnotherApp()
+        authenticating = false
+    }
+    func cover(prompt: Bool) {
+        guard !protectionPaused else { return }
+        cancelAuthentication()
+        emptyWindowListSince = nil
+        message = ""
+        session.covered = true; promptGate.reset()
         forcePresent = prompt
         if prompt { presentPanels(prompt: true) }
         else { hideInactiveTargets() }
@@ -213,6 +251,7 @@ struct TargetWindow {
     }
     func restoreWeChat() {
         forcePresent = false
+        emptyWindowListSince = nil
         hidePanels()
         // No application activation is needed: the overlay left WeChat active.
         // If it was explicitly opened from the menu, only restore our own hiding.
@@ -225,104 +264,190 @@ struct TargetWindow {
         }
     }
     func embeddedViewReady(_ auth: LAContext) {
-        if context === auth { embeddedReady = true }
+        guard context === auth else { return }
+        embeddedReady = true
     }
-    func authenticate(embedded: Bool = true, then completion: @escaping () -> Void) {
+    func authenticate(panelID: Int? = nil, policy: LAPolicy, then completion: @escaping () -> Void) {
         guard !authenticating else { return }
+        let panel = panelID.flatMap { panels[$0] }
         let auth = LAContext()
-        let policy: LAPolicy = embedded ? .deviceOwnerAuthenticationWithBiometrics : .deviceOwnerAuthentication
         var error: NSError?
         guard auth.canEvaluatePolicy(policy, error: &error) else {
-            message = embedded ? "Touch ID isn’t available. Use your Mac password below." : "Mac authentication isn’t available. Check your login settings."
+            message = policy == .deviceOwnerAuthenticationWithBiometrics ? "Touch ID isn’t available. Use your Mac password on the cover." : "Mac authentication isn’t available. Check your login settings."
             return
         }
         generation = UUID(); let token = generation
+        let targetPIDs = Set(targets.map(\.processIdentifier))
         context = auth; authenticating = true; message = ""
         embeddedReady = false
-        if embedded {
-            authenticationPanelID = panels.filter { $0.value.isVisible }.max {
-                $0.value.frame.width * $0.value.frame.height < $1.value.frame.width * $1.value.frame.height
-            }?.key
+        if panel != nil {
+            authenticationPanelID = panelID
             embeddedContext = auth
         } else {
             embeddedContext = nil; authenticationPanelID = nil
-            // Only the explicitly requested password/system-dialog path activates
-            // the helper. Embedded Touch ID uses the existing key cover panel.
+            // Only explicit menu actions may activate the helper.
             NSApp.activate()
         }
         Task { @MainActor [weak self] in
             guard let self = self else { return }
             // Pair the real system authentication view with this exact context
             // and attach it to the window before beginning policy evaluation.
+            @MainActor func ready() -> Bool {
+                if let panel {
+                    // A nonactivating panel may not report key status until clicked.
+                    return self.embeddedReady && panel.isVisible
+                }
+                return NSApp.isActive
+            }
             for _ in 0..<100 {
                 guard self.generation == token else { return }
-                if embedded ? self.embeddedReady : NSApp.isActive { break }
+                if ready() { break }
                 try? await Task.sleep(nanoseconds: 20_000_000)
             }
             guard self.generation == token else { return }
-            guard embedded ? self.embeddedReady : NSApp.isActive else {
-                self.authenticating = false; self.context = nil; self.embeddedContext = nil
+            guard ready() else {
+                self.authLog.info("Authentication UI did not become ready")
+                self.cancelAuthentication()
                 self.message = "Authentication couldn’t start. Tap the fingerprint or use your Mac password."
                 return
             }
-            if embedded, let id = self.authenticationPanelID { self.panels[id]?.makeKey() }
-            auth.evaluatePolicy(policy, localizedReason: "Reveal 绿色泡泡 behind your privacy cover.") { [weak self] success, _ in
+            if let panel {
+                if !panel.isKeyWindow { panel.makeKey() }
+                self.authLog.info("Starting embedded Touch ID; key window: \(panel.isKeyWindow, privacy: .public)")
+            }
+            auth.evaluatePolicy(policy, localizedReason: "Reveal 绿色泡泡 behind your privacy cover.") { [weak self] success, error in
+                let code = (error as? LAError)?.code
                 Task { @MainActor in
                     guard let self = self, self.generation == token else { return }
+                    guard Set(self.targets.map(\.processIdentifier)) == targetPIDs else {
+                        self.cancelAuthentication()
+                        return
+                    }
                     self.authenticating = false; self.context = nil; self.embeddedContext = nil
                     self.authenticationPanelID = nil; self.embeddedReady = false
+                    if let code { self.authLog.info("Authentication result: \(code.rawValue, privacy: .public)") }
                     if success { completion() }
-                    else { self.message = "Still tucked away. Tap the fingerprint or use your Mac password." }
+                    else if code == .biometryLockout {
+                        self.message = "Touch ID is locked. Use your Mac password."
+                    } else if code == .systemCancel {
+                        self.message = "macOS interrupted Touch ID. Try again or use your Mac password."
+                    } else {
+                        self.message = "Still tucked away. Tap the fingerprint or use your Mac password."
+                    }
                 }
             }
         }
     }
 
-    func unlock() {
-        authenticate { [weak self] in
-            guard let self = self else { return }
-            self.session.revealed(now: self.now)
-            self.restoreWeChat(); self.updateMenu()
-        }
+    func unlock(panelID: Int) {
+        guard session.covered, panels[panelID]?.isVisible == true else { return }
+        authenticate(panelID: panelID, policy: .deviceOwnerAuthenticationWithBiometrics, then: reveal)
+    }
+    private func reveal() {
+        session.revealed(now: now)
+        restoreWeChat()
+        updateMenu()
+    }
+    @objc func unlockWithTouchID() {
+        guard session.covered, !targets.isEmpty else { return }
+        if embeddedContext != nil { cancelAuthentication() }
+        authenticate(policy: .deviceOwnerAuthenticationWithBiometrics, then: reveal)
     }
     func unlockWithPassword() {
-        if authenticating && embeddedContext != nil {
-            generation = UUID(); context?.invalidate(); context = nil
-            embeddedContext = nil; authenticationPanelID = nil; embeddedReady = false
-            authenticating = false
-        }
-        authenticate(embedded: false) { [weak self] in
-            guard let self = self else { return }
-            self.session.revealed(now: self.now)
-            self.restoreWeChat(); self.updateMenu()
-        }
+        guard session.covered else { return }
+        if embeddedContext != nil { cancelAuthentication() }
+        authenticate(policy: .deviceOwnerAuthentication, then: reveal)
     }
     @objc func lockNow() { cover(prompt: true) }
+    @objc func toggleProtection() {
+        if protectionPaused {
+            protectionPaused = false
+            seenPID = targets.first?.processIdentifier
+            session.revealed(now: now)
+            promptGate.reset()
+            updateMenu()
+        } else if session.covered && !targets.isEmpty {
+            if embeddedContext != nil { cancelAuthentication() }
+            authenticate(policy: .deviceOwnerAuthentication, then: pauseProtection)
+        } else {
+            pauseProtection()
+        }
+    }
+    private func pauseProtection() {
+        protectionPaused = true
+        cancelAuthentication()
+        session.revealed(now: now)
+        promptGate.reset()
+        message = ""
+        restoreWeChat()
+        updateMenu()
+    }
+    @objc func toggleLoginItem() {
+        let service = SMAppService.mainApp
+        do {
+            switch service.status {
+            case .enabled, .requiresApproval:
+                try service.unregister()
+            default:
+                try service.register()
+            }
+        } catch {
+            showLoginItemAlert("Couldn’t change the login item.", detail: error.localizedDescription)
+            return
+        }
+        if service.status == .requiresApproval {
+            showLoginItemAlert("Allow WC PeekGuard to start at login.",
+                               detail: "Open System Settings → General → Login Items & Extensions and enable WC PeekGuard.")
+        }
+    }
+    private func showLoginItemAlert(_ title: String, detail: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.addButton(withTitle: "OK")
+        NSApp.activate()
+        alert.runModal()
+    }
+    func menuWillOpen(_ menu: NSMenu) {
+        switch SMAppService.mainApp.status {
+        case .enabled: loginItem?.state = .on
+        case .requiresApproval: loginItem?.state = .mixed
+        default: loginItem?.state = .off
+        }
+    }
     @objc func openCover() {
         if session.covered {
-            forcePresent = true
-            presentPanels(prompt: true)
+            unlockWithTouchID()
         } else {
             let alert = NSAlert()
             alert.messageText = "🙈 WC PeekGuard"
-            alert.informativeText = "绿色泡泡 is covered after 15 seconds without interaction. Touch ID appears automatically when you return. Quit this app to turn protection off; open WC PeekGuard from Applications to turn it back on."
+            alert.informativeText = protectionPaused
+                ? "Protection is paused. Choose Resume protection from the menu bar to turn it back on."
+                : "绿色泡泡 is covered after 15 seconds without interaction. Touch ID appears automatically when you return. Use the menu bar to pause protection."
             alert.addButton(withTitle: "OK"); alert.runModal()
         }
     }
     @objc func quitHelper() {
-        authenticate(embedded: false) { [weak self] in
+        if embeddedContext != nil { cancelAuthentication() }
+        authenticate(policy: .deviceOwnerAuthentication) { [weak self] in
             guard let self = self else { return }
             self.restoreWeChat(); NSApp.terminate(nil)
         }
     }
     func updateMenu() {
-        statusItem.button?.title = "🙈"
+        statusItem.button?.title = protectionPaused ? "🐵" : "🙈"
         statusItem.button?.font = .systemFont(ofSize: 14)
-        statusItem.button?.toolTip = "WC PeekGuard · Auto-cover on · 15 seconds"
+        statusItem.button?.toolTip = protectionPaused ? "WC PeekGuard · Protection paused" : "WC PeekGuard · Auto-cover on · 15 seconds"
         statusItem.button?.setAccessibilityLabel(statusItem.button?.toolTip)
         let menu = NSMenu()
-        menu.addItem(withTitle: "Cover 绿色泡泡 now", action: #selector(lockNow), keyEquivalent: "")
-        menu.addItem(withTitle: session.covered ? "Show privacy cover…" : "About WC PeekGuard…", action: #selector(openCover), keyEquivalent: "")
+        menu.delegate = self
+        if !protectionPaused {
+            menu.addItem(withTitle: "Cover 绿色泡泡 now", action: #selector(lockNow), keyEquivalent: "")
+        }
+        menu.addItem(withTitle: protectionPaused ? "Resume protection" : "Pause protection…",
+                     action: #selector(toggleProtection), keyEquivalent: "")
+        loginItem = menu.addItem(withTitle: "Launch at login", action: #selector(toggleLoginItem), keyEquivalent: "")
+        menu.addItem(withTitle: session.covered ? "Unlock with Touch ID…" : "About WC PeekGuard…", action: #selector(openCover), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit WC PeekGuard…", action: #selector(quitHelper), keyEquivalent: "")
         for item in menu.items { item.target = self }
@@ -372,7 +497,7 @@ struct CoverView: View {
                     .id(ObjectIdentifier(auth)).frame(width: 64, height: 64)
                     .accessibilityLabel("Rest your finger on Touch ID to reveal 绿色泡泡")
             } else {
-                Button { privacy.unlock() } label: {
+                Button { privacy.unlock(panelID: panelID) } label: {
                     Image(systemName: "touchid").font(.system(size: 29)).padding(12)
                 }.buttonStyle(.plain).disabled(privacy.authenticating)
                     .help("Retry Touch ID").accessibilityLabel("Retry Touch ID")
@@ -405,7 +530,7 @@ func selfTest() {
     var prompt = PromptGate()
     precondition(prompt.claim())
     for _ in 0..<100 { precondition(!prompt.claim()) }
-    prompt.leaveForAnotherApp(); precondition(prompt.claim()); precondition(!prompt.claim())
+    prompt.reset(); precondition(prompt.claim()); precondition(!prompt.claim())
     print("PASS: 15-second deadline; the green bubble resets the deadline; other-app activity does not")
     print("PASS: active green bubble uses overlay; background hides inactive target; authentication retains cover")
     print("PASS: one automatic prompt per visit; cancellation cannot cause repeated polling prompts; returning allows another prompt")

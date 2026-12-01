@@ -86,7 +86,7 @@ system_proxy() {
 download() {
   local proxy="$1" err="$2"
   local args=(-fsSL --connect-timeout 15 --max-time 300 --retry 3 --retry-delay 2)
-  curl --help 2>/dev/null | grep -q -- '--retry-all-errors' && args+=(--retry-all-errors)
+  curl --help all 2>/dev/null | grep -F -- '--retry-all-errors' >/dev/null && args+=(--retry-all-errors)
   [[ -n "$proxy" ]] && args+=(--proxy "$proxy")
   curl "${args[@]}" "$URL" -o "$SRC_ZIP" 2>"$err"
 }
@@ -96,36 +96,28 @@ if [[ -z "$APP_SRC" && -z "${SRC_ZIP:-}" ]]; then
   SRC_ZIP="$TMP/WCPeekGuard.zip"
   if ! download "" "$TMP/e1"; then
     PROXY="$(system_proxy || true)"
+    error_file="$TMP/e1"
     if [[ -n "$PROXY" ]]; then
-      say ":: direct download failed, retrying through your system proxy"
-      warn "$PROXY"
-      download "$PROXY" "$TMP/e2" || {
-        sed 's/^/   /' "$TMP/e2" 2>/dev/null || true
-        fail "download failed even through the system proxy.
+      say ":: download failed, trying the macOS system proxy"
+      if download "$PROXY" "$TMP/e2"; then
+        error_file=""
+      else
+        error_file="$TMP/e2"
+      fi
+    fi
+    if [[ -n "$error_file" ]]; then
+      sed 's/^/   /' "$error_file" >&2
+      fail "could not download the release ZIP.
 
-  Use a browser instead — it is the one thing that already works for you:
+  Download it in your browser:
+    $URL
+  Unzip it, drag WC PeekGuard.app to Applications, and open it.
+  If macOS blocks it, check System Settings → Privacy & Security.
 
-    1. open https://github.com/$REPO/releases
-    2. download both WCPeekGuard.zip and install.sh from that page
-    3. in Terminal, run:
-         bash ~/Downloads/install.sh --from ~/Downloads/WCPeekGuard.zip
-
-  No terminal at all? Download WCPeekGuard.zip, double-click it, drag
-  WC PeekGuard.app to Applications, then right-click it and choose Open."
-      }
-    else
-      sed 's/^/   /' "$TMP/e1" 2>/dev/null || true
-      fail "download failed, and no system proxy is configured.
-
-  Use a browser instead:
-
-    1. open https://github.com/$REPO/releases
-    2. download both WCPeekGuard.zip and install.sh from that page
-    3. in Terminal, run:
-         bash ~/Downloads/install.sh --from ~/Downloads/WCPeekGuard.zip
-
-  No terminal at all? Download WCPeekGuard.zip, double-click it, drag
-  WC PeekGuard.app to Applications, then right-click it and choose Open."
+  Prefer Terminal? Get install.sh from:
+    https://github.com/$REPO/releases/latest
+  Then run:
+    bash ~/Downloads/install.sh --from ~/Downloads/WCPeekGuard.zip"
     fi
   fi
 fi
@@ -171,10 +163,10 @@ cat <<EOF
 
   A 🙈 should now be sitting in your menu bar.
   Cover it right away:  click 🙈 → "Cover 绿色泡泡 now"
-  Turn protection off:  click 🙈 → "Quit WC PeekGuard…"
+  Pause protection:     click 🙈 → "Pause protection…"
 
   To upgrade later, just run this same command again.
-  To remove it completely:
+  To remove it completely, first turn off "Launch at login" if enabled:
     killall WCPeekGuard
     rm -rf "$DEST"
 
