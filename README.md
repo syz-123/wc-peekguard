@@ -4,7 +4,7 @@
 
 在开放工位、课堂或咖啡馆，微信闲置默认 15 秒，聊天窗口就会自动盖上 🙈。回来把手指往 Touch ID 上一贴，就能接着聊。
 
-**[下载最新版 ZIP](https://github.com/syz-123/wc-peekguard/releases/latest/download/WCPeekGuard.zip)** · [一行命令安装](#终端安装)
+**[下载最新版 ZIP](https://github.com/syz-123/wc-peekguard/releases/latest/download/WCPeekGuard.zip)** · [一行命令安装](#终端安装) · [English setup](docs/getting-started-en.md)
 
 macOS 14+ · Apple Silicon 与 Intel · 免费开源
 
