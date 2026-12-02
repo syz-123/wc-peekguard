@@ -6,8 +6,21 @@ import LocalAuthenticationEmbeddedUI
 import CoreGraphics
 import os
 
+private func localized(_ key: String) -> String {
+    Bundle.main.localizedString(forKey: key, value: key, table: nil)
+}
+
 // Pure session rules: no message text or keystrokes are collected.
 struct Session {
+    static let idleOptions = [5, 15, 30, 60]
+    static let defaultIdleSeconds = 15
+    var idleSeconds = defaultIdleSeconds
+
+    mutating func setIdleSeconds(_ seconds: Int, now: TimeInterval) {
+        guard Self.idleOptions.contains(seconds), seconds != idleSeconds else { return }
+        idleSeconds = seconds
+        if !covered { lastInteraction = now }
+    }
     var isPublic = true
     var covered = true
     var lastInteraction: TimeInterval = 0
@@ -17,7 +30,7 @@ struct Session {
     mutating func tick(now: TimeInterval, wechatActive: Bool, latestInput: TimeInterval) {
         guard isPublic && !covered else { return }
         // Expiration wins over an event arriving after an idle session has ended.
-        if now - lastInteraction >= 15 { covered = true; return }
+        if now - lastInteraction >= TimeInterval(idleSeconds) { covered = true; return }
         if wechatActive && latestInput > lastInteraction && latestInput <= now {
             lastInteraction = latestInput
         }
@@ -55,6 +68,10 @@ struct TargetWindow {
     @Published var authenticating = false
     @Published var message = ""
     private var session = Session()
+    private let idlePreferenceKey = "idleCoverSeconds"
+    private var idleDurationLabel: String {
+        String.localizedStringWithFormat(localized("%lld sec"), Int64(session.idleSeconds))
+    }
     private var protectionPaused = false
     private var statusItem: NSStatusItem!
     private weak var loginItem: NSMenuItem?
@@ -82,6 +99,8 @@ struct TargetWindow {
         if NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier!).count > 1 {
             NSApp.terminate(nil); return
         }
+        let savedSeconds = UserDefaults.standard.integer(forKey: idlePreferenceKey)
+        session.setIdleSeconds(savedSeconds, now: now)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         updateMenu()
         let center = NSWorkspace.shared.notificationCenter
@@ -273,7 +292,7 @@ struct TargetWindow {
         let auth = LAContext()
         var error: NSError?
         guard auth.canEvaluatePolicy(policy, error: &error) else {
-            message = policy == .deviceOwnerAuthenticationWithBiometrics ? "Touch ID isn’t available. Use your Mac password on the cover." : "Mac authentication isn’t available. Check your login settings."
+            message = policy == .deviceOwnerAuthenticationWithBiometrics ? localized("Touch ID isn’t available. Use your Mac password on the cover.") : localized("Mac authentication isn’t available. Check your login settings.")
             return
         }
         generation = UUID(); let token = generation
@@ -308,14 +327,14 @@ struct TargetWindow {
             guard ready() else {
                 self.authLog.info("Authentication UI did not become ready")
                 self.cancelAuthentication()
-                self.message = "Authentication couldn’t start. Tap the fingerprint or use your Mac password."
+                self.message = localized("Authentication couldn’t start. Tap the fingerprint or use your Mac password.")
                 return
             }
             if let panel {
                 if !panel.isKeyWindow { panel.makeKey() }
                 self.authLog.info("Starting embedded Touch ID; key window: \(panel.isKeyWindow, privacy: .public)")
             }
-            auth.evaluatePolicy(policy, localizedReason: "Reveal 绿色泡泡 behind your privacy cover.") { [weak self] success, error in
+            auth.evaluatePolicy(policy, localizedReason: localized("Reveal WeChat behind your privacy cover.")) { [weak self] success, error in
                 let code = (error as? LAError)?.code
                 Task { @MainActor in
                     guard let self = self, self.generation == token else { return }
@@ -328,11 +347,11 @@ struct TargetWindow {
                     if let code { self.authLog.info("Authentication result: \(code.rawValue, privacy: .public)") }
                     if success { completion() }
                     else if code == .biometryLockout {
-                        self.message = "Touch ID is locked. Use your Mac password."
+                        self.message = localized("Touch ID is locked. Use your Mac password.")
                     } else if code == .systemCancel {
-                        self.message = "macOS interrupted Touch ID. Try again or use your Mac password."
+                        self.message = localized("macOS interrupted Touch ID. Try again or use your Mac password.")
                     } else {
-                        self.message = "Still tucked away. Tap the fingerprint or use your Mac password."
+                        self.message = localized("Still tucked away. Tap the fingerprint or use your Mac password.")
                     }
                 }
             }
@@ -392,19 +411,19 @@ struct TargetWindow {
                 try service.register()
             }
         } catch {
-            showLoginItemAlert("Couldn’t change the login item.", detail: error.localizedDescription)
+            showLoginItemAlert(localized("Couldn’t change the login item."), detail: error.localizedDescription)
             return
         }
         if service.status == .requiresApproval {
-            showLoginItemAlert("Allow WC PeekGuard to start at login.",
-                               detail: "Open System Settings → General → Login Items & Extensions and enable WC PeekGuard.")
+            showLoginItemAlert(localized("Allow WC PeekGuard to start at login."),
+                               detail: localized("Open System Settings → General → Login Items & Extensions and enable WC PeekGuard."))
         }
     }
     private func showLoginItemAlert(_ title: String, detail: String) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: localized("OK"))
         NSApp.activate()
         alert.runModal()
     }
@@ -422,9 +441,9 @@ struct TargetWindow {
             let alert = NSAlert()
             alert.messageText = "🙈 WC PeekGuard"
             alert.informativeText = protectionPaused
-                ? "Protection is paused. Choose Resume protection from the menu bar to turn it back on."
-                : "绿色泡泡 is covered after 15 seconds without interaction. Touch ID appears automatically when you return. Use the menu bar to pause protection."
-            alert.addButton(withTitle: "OK"); alert.runModal()
+                ? localized("Protection is paused. Choose Resume protection from the menu bar to turn it back on.")
+                : String.localizedStringWithFormat(localized("WeChat is covered after %@ of inactivity. Use Touch ID to reveal it."), idleDurationLabel)
+            alert.addButton(withTitle: localized("OK")); alert.runModal()
         }
     }
     @objc func quitHelper() {
@@ -434,22 +453,41 @@ struct TargetWindow {
             self.restoreWeChat(); NSApp.terminate(nil)
         }
     }
+    @objc private func selectIdleSeconds(_ sender: NSMenuItem) {
+        guard session.idleSeconds != sender.tag else { return }
+        session.setIdleSeconds(sender.tag, now: now)
+        UserDefaults.standard.set(session.idleSeconds, forKey: idlePreferenceKey)
+        updateMenu()
+    }
     func updateMenu() {
         statusItem.button?.title = protectionPaused ? "🐵" : "🙈"
         statusItem.button?.font = .systemFont(ofSize: 14)
-        statusItem.button?.toolTip = protectionPaused ? "WC PeekGuard · Protection paused" : "WC PeekGuard · Auto-cover on · 15 seconds"
+        statusItem.button?.toolTip = protectionPaused ? localized("WC PeekGuard · Protection paused") : String.localizedStringWithFormat(localized("WC PeekGuard · Cover after %@"), idleDurationLabel)
         statusItem.button?.setAccessibilityLabel(statusItem.button?.toolTip)
         let menu = NSMenu()
         menu.delegate = self
         if !protectionPaused {
-            menu.addItem(withTitle: "Cover 绿色泡泡 now", action: #selector(lockNow), keyEquivalent: "")
+            menu.addItem(withTitle: localized("Cover WeChat now"), action: #selector(lockNow), keyEquivalent: "")
         }
-        menu.addItem(withTitle: protectionPaused ? "Resume protection" : "Pause protection…",
+        menu.addItem(withTitle: protectionPaused ? localized("Resume protection") : localized("Pause protection…"),
                      action: #selector(toggleProtection), keyEquivalent: "")
-        loginItem = menu.addItem(withTitle: "Launch at login", action: #selector(toggleLoginItem), keyEquivalent: "")
-        menu.addItem(withTitle: session.covered ? "Unlock with Touch ID…" : "About WC PeekGuard…", action: #selector(openCover), keyEquivalent: "")
+        let timing = NSMenu()
+        for seconds in Session.idleOptions {
+            let option = timing.addItem(
+                withTitle: String.localizedStringWithFormat(localized("%lld sec"), Int64(seconds)),
+                action: #selector(selectIdleSeconds(_:)), keyEquivalent: "")
+            option.target = self
+            option.tag = seconds
+            option.state = seconds == session.idleSeconds ? .on : .off
+        }
+        let timingItem = menu.addItem(
+            withTitle: String.localizedStringWithFormat(localized("Cover after: %@"), idleDurationLabel),
+            action: nil, keyEquivalent: "")
+        timingItem.submenu = timing
+        loginItem = menu.addItem(withTitle: localized("Launch at login"), action: #selector(toggleLoginItem), keyEquivalent: "")
+        menu.addItem(withTitle: session.covered ? localized("Unlock with Touch ID…") : localized("About WC PeekGuard…"), action: #selector(openCover), keyEquivalent: "")
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit WC PeekGuard…", action: #selector(quitHelper), keyEquivalent: "")
+        menu.addItem(withTitle: localized("Quit WC PeekGuard…"), action: #selector(quitHelper), keyEquivalent: "")
         for item in menu.items { item.target = self }
         statusItem.menu = menu
     }
@@ -489,20 +527,20 @@ struct CoverView: View {
     let panelID: Int
     var body: some View {
         VStack(spacing: 24) {
-            Text("🙈").font(.system(size: 100)).accessibilityLabel("Privacy cover")
-            Text("Hey, don’t you try to peek.")
+            Text("🙈").font(.system(size: 100)).accessibilityLabel(localized("Privacy cover"))
+            Text(localized("Hey, don’t you try to peek."))
                 .font(.system(size: 27, weight: .medium, design: .rounded)).multilineTextAlignment(.center)
             if let auth = privacy.embeddedContext, privacy.authenticationPanelID == panelID {
                 EmbeddedFingerprint(auth: auth) { privacy.embeddedViewReady(auth) }
                     .id(ObjectIdentifier(auth)).frame(width: 64, height: 64)
-                    .accessibilityLabel("Rest your finger on Touch ID to reveal 绿色泡泡")
+                    .accessibilityLabel(localized("Rest your finger on Touch ID to reveal WeChat"))
             } else {
                 Button { privacy.unlock(panelID: panelID) } label: {
                     Image(systemName: "touchid").font(.system(size: 29)).padding(12)
                 }.buttonStyle(.plain).disabled(privacy.authenticating)
-                    .help("Retry Touch ID").accessibilityLabel("Retry Touch ID")
+                    .help(localized("Retry Touch ID")).accessibilityLabel(localized("Retry Touch ID"))
             }
-            Button("Use Mac password…") { privacy.unlockWithPassword() }
+            Button(localized("Use Mac password…")) { privacy.unlockWithPassword() }
                 .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.secondary)
                 .disabled(privacy.authenticating && privacy.embeddedContext == nil)
             if !privacy.message.isEmpty { Text(privacy.message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center) }
@@ -531,6 +569,26 @@ func selfTest() {
     precondition(prompt.claim())
     for _ in 0..<100 { precondition(!prompt.claim()) }
     prompt.reset(); precondition(prompt.claim()); precondition(!prompt.claim())
+    for seconds in Session.idleOptions {
+        s.revealed(now: 300)
+        s.setIdleSeconds(seconds, now: 301)
+        let deadline = s.lastInteraction + TimeInterval(seconds)
+        s.tick(now: deadline - 0.01, wechatActive: true, latestInput: 300)
+        precondition(!s.covered)
+        s.tick(now: deadline, wechatActive: true, latestInput: 300)
+        precondition(s.covered)
+    }
+    s.setIdleSeconds(5, now: 400)
+    precondition(s.covered && s.idleSeconds == 5)
+    s.setIdleSeconds(99, now: 401)
+    precondition(s.idleSeconds == 5)
+    if Bundle.main.bundleURL.pathExtension == "app" {
+        precondition(Bundle.main.localizations.contains("en"))
+        precondition(Bundle.main.localizations.contains("zh-Hans"))
+        let title = localized("Cover WeChat now")
+        precondition(title == "Cover WeChat now" || title == "立即遮住微信")
+        print("PASS: packaged menu localization — \(title)")
+    }
     print("PASS: 15-second deadline; the green bubble resets the deadline; other-app activity does not")
     print("PASS: active green bubble uses overlay; background hides inactive target; authentication retains cover")
     print("PASS: one automatic prompt per visit; cancellation cannot cause repeated polling prompts; returning allows another prompt")

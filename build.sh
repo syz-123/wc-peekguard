@@ -22,6 +22,8 @@ APP="$STAGE/WC PeekGuard.app"
 rm -rf "$DIST"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$STAGE/SeeNoEvil.iconset"
 
+cp -R Resources/*.lproj "$APP/Contents/Resources/"
+
 echo "==> compiling (swiftc, universal)"
 for arch in arm64 x86_64; do
   xcrun swiftc -swift-version 5 -O \
@@ -61,6 +63,7 @@ import plistlib, sys
 from pathlib import Path
 app, version, build, minimum = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 info = {
+    'CFBundleDevelopmentRegion': 'en',
     'CFBundleIdentifier': 'local.wc.peekguard',
     'CFBundleName': 'WC PeekGuard',
     'CFBundleDisplayName': 'WC PeekGuard',

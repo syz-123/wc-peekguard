@@ -232,7 +232,7 @@ else:
 # ---------------------------------------------------------------- 7. drift
 section("7. 文档与实现是否同步（防止改了代码忘了改文档）")
 src = read("Sources/WCPeekGuard.swift")
-m = re.search(r"lastInteraction >= (\d+)", src)
+m = re.search(r"defaultIdleSeconds = (\d+)", src)
 if m:
     seconds = m.group(1)
     for f in ["README.md", "docs/getting-started.md"]:

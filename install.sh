@@ -162,8 +162,7 @@ cat <<EOF
   Installed: $DEST
 
   A 🙈 should now be sitting in your menu bar.
-  Cover it right away:  click 🙈 → "Cover 绿色泡泡 now"
-  Pause protection:     click 🙈 → "Pause protection…"
+  Click 🙈 to cover WeChat, change the idle time, or pause protection.
 
   To upgrade later, just run this same command again.
   To remove it completely, first turn off "Launch at login" if enabled:
