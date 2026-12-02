@@ -32,6 +32,10 @@ curl -fsSL https://raw.githubusercontent.com/syz-123/wc-peekguard/main/install.s
 - **解锁**：微信留在前台时，红色指纹提示会自动出现。Touch ID 用不了，可以在遮罩上选择「使用 Mac 密码」。
 - **暂停与自启**：🙈 表示保护开启，🐵 表示暂停。需要时在菜单里暂停或恢复，也可以主动开启「登录时启动」。简体中文和英文跟随系统首选语言。
 
+| 公共场合防偷瞄 | 闲置自动遮挡 | 四档时长与暂停 |
+| :---: | :---: | :---: |
+| <img src="docs/gallery/public-spaces.jpg" width="240" alt="咖啡馆防偷瞄使用场景示意"> | <img src="docs/gallery/auto-cover-touch-id.jpg" width="240" alt="微信窗口自动遮挡与 Touch ID 解锁示意"> | <img src="docs/gallery/idle-time-pause.jpg" width="240" alt="5、15、30、60 秒与暂停保护示意"> |
+
 手机远程解锁需要你记得主动操作。WC PeekGuard 在你忘了锁屏时也会按闲置时间遮上微信。它只保护微信窗口，离开电脑较久时仍可用 macOS 锁屏。
 
 App 不联网，不读取聊天内容，也不申请屏幕录制、辅助功能或输入监控权限。源码采用 [MIT 许可证](LICENSE)。
