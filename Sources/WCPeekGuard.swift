@@ -4,6 +4,8 @@ import ServiceManagement
 import LocalAuthentication
 import LocalAuthenticationEmbeddedUI
 import CoreGraphics
+import CoreAudio
+import UniformTypeIdentifiers
 import os
 
 private func localized(_ key: String) -> String {
@@ -27,8 +29,12 @@ struct Session {
     mutating func beginPublic(now: TimeInterval) {
         isPublic = true; covered = false; lastInteraction = now
     }
-    mutating func tick(now: TimeInterval, wechatActive: Bool, latestInput: TimeInterval) {
+    mutating func tick(now: TimeInterval, wechatActive: Bool, latestInput: TimeInterval, voiceInputActive: Bool = false) {
         guard isPublic && !covered else { return }
+        if wechatActive && voiceInputActive {
+            lastInteraction = now
+            return
+        }
         // Expiration wins over an event arriving after an idle session has ended.
         if now - lastInteraction >= TimeInterval(idleSeconds) { covered = true; return }
         if wechatActive && latestInput > lastInteraction && latestInput <= now {
@@ -73,6 +79,20 @@ struct TargetWindow {
         String.localizedStringWithFormat(localized("%lld sec"), Int64(session.idleSeconds))
     }
     private var protectionPaused = false
+    private var readingUntil: TimeInterval?
+    private let readingDuration: TimeInterval = 300
+    private let voiceAppsPreferenceKey = "voiceInputApps"
+    private let anyVoiceInputPreferenceKey = "anyVoiceInput"
+    private var anyVoiceInput: Bool { UserDefaults.standard.bool(forKey: anyVoiceInputPreferenceKey) }
+    private let builtInVoiceApps: Set<String> = [
+        "com.tencent.xinWeChat", "com.bytedance.inputmethod.doubaoime",
+        "com.apple.corespeechd", "com.apple.DictationIM",
+        "com.apple.inputmethod.ironwood", "com.apple.siri.embeddedspeech",
+        "com.apple.SpeechRecognitionCore.speechrecognitiond"
+    ]
+    private var customVoiceApps: Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: voiceAppsPreferenceKey) ?? [])
+    }
     private var statusItem: NSStatusItem!
     private weak var loginItem: NSMenuItem?
     private var panels: [Int: CoverPanel] = [:]
@@ -169,9 +189,56 @@ struct TargetWindow {
         panel.setFrame(target.frame, display: false)
         return panel
     }
+    // Query only the system's input-stream status. No audio is opened or read.
+    func voiceInputActive() -> Bool {
+        guard #available(macOS 14.2, *) else { return false }
+        let systemObject = AudioObjectID(kAudioObjectSystemObject)
+        var listAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(systemObject, &listAddress, 0, nil, &size) == noErr,
+              size > 0 else { return false }
+        var objects = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        let result = objects.withUnsafeMutableBytes { bytes in
+            AudioObjectGetPropertyData(systemObject, &listAddress, 0, nil, &size, bytes.baseAddress!)
+        }
+        guard result == noErr else { return false }
+        let voiceInputBundles = builtInVoiceApps.union(customVoiceApps)
+        for object in objects {
+            var inputAddress = AudioObjectPropertyAddress(
+                mSelector: kAudioProcessPropertyIsRunningInput,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain)
+            var running: UInt32 = 0
+            var runningSize = UInt32(MemoryLayout<UInt32>.size)
+            guard AudioObjectGetPropertyData(object, &inputAddress, 0, nil, &runningSize, &running) == noErr,
+                  running != 0 else { continue }
+            if anyVoiceInput { return true }
+            var bundleAddress = AudioObjectPropertyAddress(
+                mSelector: kAudioProcessPropertyBundleID,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain)
+            var identifier: Unmanaged<CFString>?
+            var identifierSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            guard AudioObjectGetPropertyData(object, &bundleAddress, 0, nil, &identifierSize, &identifier) == noErr,
+                  let identifier else { continue }
+            let name = identifier.takeRetainedValue() as String
+            if voiceInputBundles.contains(where: { name == $0 || name.hasPrefix($0 + ".") }) {
+                return true
+            }
+        }
+        return false
+    }
     func latestInput() -> TimeInterval {
         let types: [CGEventType] = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .leftMouseDragged, .rightMouseDragged]
-        let age = types.map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }.min() ?? .infinity
+        var age = types.map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }.min() ?? .infinity
+        let moveAge = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .mouseMoved)
+        if moveAge < age && moveAge < TimeInterval(session.idleSeconds),
+           windows()?.contains(where: { $0.frame.contains(NSEvent.mouseLocation) }) == true {
+            age = moveAge
+        }
         return now - age
     }
     func hidePanels() { for panel in panels.values { panel.orderOut(nil) } }
@@ -221,6 +288,11 @@ struct TargetWindow {
     }
     func tick() {
         guard !protectionPaused, !updating else { return }
+        if let deadline = readingUntil {
+            if targetActive && now < deadline { return }
+            readingUntil = nil
+            cover(prompt: false)
+        }
         updating = true; defer { updating = false }
         let apps = targets
         guard !apps.isEmpty else {
@@ -236,7 +308,8 @@ struct TargetWindow {
         }
         let active = targetActive
         let wasCovered = session.covered
-        session.tick(now: now, wechatActive: active, latestInput: latestInput())
+        let voiceActive = active && !session.covered && voiceInputActive()
+        session.tick(now: now, wechatActive: active, latestInput: active && !session.covered ? latestInput() : 0, voiceInputActive: voiceActive)
         guard session.covered else { return }
         if !wasCovered {
             // A new cover must prompt even when WeChat never lost focus.
@@ -259,6 +332,7 @@ struct TargetWindow {
     }
     func cover(prompt: Bool) {
         guard !protectionPaused else { return }
+        readingUntil = nil
         cancelAuthentication()
         emptyWindowListSince = nil
         message = ""
@@ -392,7 +466,47 @@ struct TargetWindow {
             pauseProtection()
         }
     }
+    @objc func toggleReadingMode() {
+        if readingUntil != nil {
+            cover(prompt: true)
+        } else if session.covered && !targets.isEmpty {
+            if embeddedContext != nil { cancelAuthentication() }
+            authenticate(policy: .deviceOwnerAuthentication, then: startReadingMode)
+        } else {
+            startReadingMode()
+        }
+    }
+    private func startReadingMode() {
+        guard !protectionPaused, !targets.isEmpty else { return }
+        session.revealed(now: now)
+        readingUntil = now + readingDuration
+        promptGate.reset()
+        restoreWeChat()
+        updateMenu()
+    }
+    @objc private func addVoiceApp() {
+        let picker = NSOpenPanel()
+        picker.allowedContentTypes = [.applicationBundle]
+        picker.canChooseDirectories = false
+        picker.allowsMultipleSelection = true
+        picker.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        picker.message = localized("Select your voice typing apps.")
+        NSApp.activate()
+        guard picker.runModal() == .OK else { return }
+        let identifiers = picker.urls.compactMap { Bundle(url: $0)?.bundleIdentifier }
+        UserDefaults.standard.set(customVoiceApps.union(identifiers).sorted(), forKey: voiceAppsPreferenceKey)
+        updateMenu()
+    }
+    @objc private func toggleAnyVoiceInput() {
+        UserDefaults.standard.set(!anyVoiceInput, forKey: anyVoiceInputPreferenceKey)
+        updateMenu()
+    }
+    @objc private func resetVoiceApps() {
+        UserDefaults.standard.removeObject(forKey: voiceAppsPreferenceKey)
+        updateMenu()
+    }
     private func pauseProtection() {
+        readingUntil = nil
         protectionPaused = true
         cancelAuthentication()
         session.revealed(now: now)
@@ -460,14 +574,18 @@ struct TargetWindow {
         updateMenu()
     }
     func updateMenu() {
-        statusItem.button?.title = protectionPaused ? "🐵" : "🙈"
+        statusItem.button?.title = protectionPaused || readingUntil != nil ? "🐵" : "🙈"
         statusItem.button?.font = .systemFont(ofSize: 14)
-        statusItem.button?.toolTip = protectionPaused ? localized("WC PeekGuard · Protection paused") : String.localizedStringWithFormat(localized("WC PeekGuard · Cover after %@"), idleDurationLabel)
+        statusItem.button?.toolTip = readingUntil != nil
+            ? localized("WC PeekGuard · Reading mode (up to 5 minutes)")
+            : protectionPaused ? localized("WC PeekGuard · Protection paused") : String.localizedStringWithFormat(localized("WC PeekGuard · Cover after %@"), idleDurationLabel)
         statusItem.button?.setAccessibilityLabel(statusItem.button?.toolTip)
         let menu = NSMenu()
         menu.delegate = self
         if !protectionPaused {
             menu.addItem(withTitle: localized("Cover WeChat now"), action: #selector(lockNow), keyEquivalent: "")
+            menu.addItem(withTitle: localized(readingUntil == nil ? "Read for 5 minutes" : "End reading mode"),
+                         action: #selector(toggleReadingMode), keyEquivalent: "")
         }
         menu.addItem(withTitle: protectionPaused ? localized("Resume protection") : localized("Pause protection…"),
                      action: #selector(toggleProtection), keyEquivalent: "")
@@ -484,6 +602,21 @@ struct TargetWindow {
             withTitle: String.localizedStringWithFormat(localized("Cover after: %@"), idleDurationLabel),
             action: nil, keyEquivalent: "")
         timingItem.submenu = timing
+        if #available(macOS 14.2, *) {
+            let voiceMenu = NSMenu()
+            voiceMenu.addItem(withTitle: localized("Add voice typing apps…"), action: #selector(addVoiceApp), keyEquivalent: "").target = self
+            let anyInputItem = voiceMenu.addItem(withTitle: localized("Any microphone app (compatibility mode)"),
+                                                action: #selector(toggleAnyVoiceInput), keyEquivalent: "")
+            anyInputItem.target = self
+            anyInputItem.state = anyVoiceInput ? .on : .off
+            for identifier in customVoiceApps.sorted() {
+                voiceMenu.addItem(withTitle: identifier, action: nil, keyEquivalent: "")
+            }
+            if !customVoiceApps.isEmpty {
+                voiceMenu.addItem(withTitle: localized("Reset voice typing apps"), action: #selector(resetVoiceApps), keyEquivalent: "").target = self
+            }
+            menu.addItem(withTitle: localized("Voice typing"), action: nil, keyEquivalent: "").submenu = voiceMenu
+        }
         loginItem = menu.addItem(withTitle: localized("Launch at login"), action: #selector(toggleLoginItem), keyEquivalent: "")
         menu.addItem(withTitle: session.covered ? localized("Unlock with Touch ID…") : localized("About WC PeekGuard…"), action: #selector(openCover), keyEquivalent: "")
         menu.addItem(.separator())
@@ -582,6 +715,20 @@ func selfTest() {
     precondition(s.covered && s.idleSeconds == 5)
     s.setIdleSeconds(99, now: 401)
     precondition(s.idleSeconds == 5)
+    var dictation = Session()
+    dictation.setIdleSeconds(5, now: 0)
+    dictation.revealed(now: 600)
+    dictation.tick(now: 605, wechatActive: true, latestInput: 600, voiceInputActive: true)
+    dictation.tick(now: 610, wechatActive: true, latestInput: 600, voiceInputActive: true)
+    precondition(!dictation.covered)
+    dictation.tick(now: 614, wechatActive: true, latestInput: 600)
+    precondition(!dictation.covered)
+    dictation.tick(now: 615, wechatActive: true, latestInput: 600)
+    precondition(dictation.covered)
+    dictation.revealed(now: 620)
+    dictation.tick(now: 625, wechatActive: false, latestInput: 620, voiceInputActive: true)
+    precondition(dictation.covered)
+    print("PASS: voice input extends the foreground idle deadline")
     if Bundle.main.bundleURL.pathExtension == "app" {
         precondition(Bundle.main.localizations.contains("en"))
         precondition(Bundle.main.localizations.contains("zh-Hans"))

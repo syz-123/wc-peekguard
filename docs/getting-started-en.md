@@ -16,6 +16,7 @@ Keep your WeChat chats out of sight in an open office, classroom, or café. WC P
 
 - **Unlock** — When WeChat stays in front, the fingerprint prompt starts automatically. Rest your finger on Touch ID or choose **Use Mac password…** on the cover.
 - **Change the timing** — Open the 🙈 menu and choose **Cover after**. Pick 5, 15, 30, or 60 seconds. The app remembers your choice.
+- **Voice typing and reading** — On macOS 14.2+, supported voice input can delay covering while WeChat is in front. Add other dictation apps under **Voice typing**, or enable **Any microphone app (compatibility mode)** if needed. Other apps using the microphone also delay covering in this mode. Mouse movement inside WeChat counts as activity. Choose **Read for 5 minutes** for hands-free reading; it ends when you leave WeChat or time expires.
 - **Pause or start at login** — Use **Pause protection…** and **Resume protection** to switch between 🐵 and 🙈. **Launch at login** is off by default.
 
 WC PeekGuard runs without network access and does not read your chats. It supports English and Simplified Chinese and follows your preferred language.

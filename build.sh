@@ -32,7 +32,7 @@ for arch in arm64 x86_64; do
     Sources/WCPeekGuard.swift \
     -o "$STAGE/WCPeekGuard-$arch" \
     -framework AppKit -framework SwiftUI -framework LocalAuthentication \
-    -framework LocalAuthenticationEmbeddedUI -framework CoreGraphics
+    -framework LocalAuthenticationEmbeddedUI -framework CoreGraphics -framework CoreAudio
 done
 lipo -create -output "$APP/Contents/MacOS/WCPeekGuard" \
   "$STAGE/WCPeekGuard-arm64" "$STAGE/WCPeekGuard-x86_64"
